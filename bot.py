@@ -31,7 +31,16 @@ def duitang(q, start):
     try:
         r = requests.get("https://www.duitang.com/napi/blog/list/by_search/", headers=UA, timeout=15,
                          params={"kw": q, "start": start, "limit": 24})
-        return [x["photo"]["path"] for x in r.json().get("data", {}).get("object_list", []) if x.get("photo")]
+        out = []
+        for x in r.json().get("data", {}).get("object_list", []):
+            ph = x.get("photo") or {}
+            w, h = ph.get("width") or 0, ph.get("height") or 0
+            if not ph.get("path") or min(w, h) < 400:
+                continue
+            if "头像" in q and not (0.8 < w / max(h, 1) < 1.25):
+                continue  # 头像只要方图
+            out.append(ph["path"])
+        return out
     except Exception:
         return []
 
@@ -40,12 +49,25 @@ def wallhaven_random():
                      params={"purity": "100", "sorting": "random", "atleast": "1080x1920"})
     return [d["path"] for d in r.json().get("data", [])]
 
+from io import BytesIO
+from PIL import Image
+
+def clean(b):
+    # 裁掉底部和右侧边缘，去掉常见的角落水印
+    im = Image.open(BytesIO(b)).convert("RGB")
+    w, h = im.size
+    im = im.crop((0, 0, w, int(h * 0.92)))  # 去底部水印
+    if abs(w - h) < w * 0.25:  # 方图居中裁回正方形，顺带切掉右下角
+        nh = im.size[1]; left = (w - nh) // 2 + max(0, (w - nh) // 4)
+        im = im.crop((left, 0, left + nh, nh))
+    o = BytesIO(); im.save(o, "JPEG", quality=92); return o.getvalue()
+
 def fetch(u):
     try:
         r = requests.get(u, headers=UA, timeout=12)
         ct = r.headers.get("content-type", "")
         if r.ok and ct.startswith("image") and 5000 < len(r.content) < 9_000_000 and "gif" not in ct:
-            return r.content
+            return clean(r.content)
     except Exception:
         pass
     return None
@@ -80,12 +102,15 @@ def search(chat, q, offset):
     if q == "__random__":
         urls = wallhaven_random(); random.shuffle(urls)
     else:
-        urls = duitang(q, offset) or bing(q, offset * 2)
+        urls = []
+        for st in (offset, offset + 24, offset + 48):
+            urls += duitang(q, st)
+            if len(urls) >= PER * 2: break
     ok = send_group(chat, urls, f"✨ {name}")
     if tip_id:
         requests.post(f"{API}/deleteMessage", json={"chat_id": chat, "message_id": tip_id}, timeout=10)
     if ok:
-        state[chat] = (q, offset + 24)
+        state[chat] = (q, offset + 72 if q != "__random__" else 0)
         more_button(chat)
     else:
         requests.post(f"{API}/sendMessage", json={"chat_id": chat, "text": "没搜到，换个词试试～"}, timeout=20)
