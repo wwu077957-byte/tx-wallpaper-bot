@@ -8,7 +8,7 @@ UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.3
 PER = 6
 state = {}  # chat_id -> (query, offset)
 
-CATS = [["动漫头像", "情侣头像"], ["男生头像", "女生头像"], ["动漫壁纸", "风景壁纸"], ["可爱壁纸", "随机壁纸"]]
+CATS = [["权威头像", "压迫感头像", "黑白头像"], ["动漫头像", "二次元日漫头像", "情侣头像"], ["黑色系头像", "忧郁头像", "萌系头像"], ["ins高级头像", "男生头像", "女生头像"], ["动漫壁纸", "风景壁纸", "随机壁纸"]]
 KB = {"keyboard": [[{"text": c} for c in row] for row in CATS], "resize_keyboard": True}
 HELP = ("你好！点下面分类，或发关键词我就直接给你搜图：\n"
         "• 直接发：搜头像，比如「猫咪」「情侣」\n"
@@ -27,6 +27,14 @@ def bing(q, first):
             seen.add(u); out.append(u)
     return out
 
+def duitang(q, start):
+    try:
+        r = requests.get("https://www.duitang.com/napi/blog/list/by_search/", headers=UA, timeout=15,
+                         params={"kw": q, "start": start, "limit": 24})
+        return [x["photo"]["path"] for x in r.json().get("data", {}).get("object_list", []) if x.get("photo")]
+    except Exception:
+        return []
+
 def wallhaven_random():
     r = requests.get("https://wallhaven.cc/api/v1/search", timeout=20,
                      params={"purity": "100", "sorting": "random", "atleast": "1080x1920"})
@@ -42,11 +50,14 @@ def fetch(u):
         pass
     return None
 
+from concurrent.futures import ThreadPoolExecutor
+POOL = ThreadPoolExecutor(16)
+
 def send_group(chat, urls, caption):
     files, media = {}, []
-    for u in urls:
+    blobs = list(POOL.map(fetch, urls[:PER * 2]))
+    for b in blobs:
         if len(media) >= PER: break
-        b = fetch(u)
         if not b: continue
         k = f"p{len(media)}"
         files[k] = (k + ".jpg", b)
@@ -62,14 +73,19 @@ def more_button(chat):
         "reply_markup": {"inline_keyboard": [[{"text": "🔄 换一批", "callback_data": "more"}]]}}, timeout=20)
 
 def search(chat, q, offset):
+    name = "随机壁纸" if q == "__random__" else q
+    tip = requests.post(f"{API}/sendMessage", json={"chat_id": chat, "text": f"🔍 正在搜索「{name}」，马上就好…"}, timeout=10).json()
+    tip_id = tip.get("result", {}).get("message_id")
     requests.post(f"{API}/sendChatAction", json={"chat_id": chat, "action": "upload_photo"}, timeout=10)
     if q == "__random__":
         urls = wallhaven_random(); random.shuffle(urls)
     else:
-        urls = bing(q, offset)
-    ok = send_group(chat, urls, f"🔍 {q.replace('__random__','随机壁纸')}")
+        urls = duitang(q, offset) or bing(q, offset * 2)
+    ok = send_group(chat, urls, f"✨ {name}")
+    if tip_id:
+        requests.post(f"{API}/deleteMessage", json={"chat_id": chat, "message_id": tip_id}, timeout=10)
     if ok:
-        state[chat] = (q, offset + 35)
+        state[chat] = (q, offset + 24)
         more_button(chat)
     else:
         requests.post(f"{API}/sendMessage", json={"chat_id": chat, "text": "没搜到，换个词试试～"}, timeout=20)
@@ -89,14 +105,14 @@ def handle(u):
     if t == "随机壁纸":
         search(chat, "__random__", 0); return
     if t.endswith("壁纸") and len(t) > 2:
-        search(chat, f"{t[:-2]} 手机壁纸 高清", 0); return
+        search(chat, t, 0); return
     if t.startswith("/random"):
         search(chat, "__random__", 0); return
     if t.startswith("壁纸"):
         kw = t[2:].strip() or "高清"
-        search(chat, f"{kw} 手机壁纸 高清", 0); return
-    kw = t.lstrip("/").replace("头像", "").strip() or t
-    search(chat, f"{kw} 头像", 0)
+        search(chat, f"{kw}壁纸", 0); return
+    kw = t.lstrip("/").strip()
+    search(chat, kw if ("头像" in kw or "壁纸" in kw) else f"{kw}头像", 0)
 
 def poll():
     off = 0
